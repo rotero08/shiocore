@@ -1,0 +1,33 @@
+name: Something is wrong
+description: The engine does not start, the picture is wrong, a click goes to the wrong place, or anything else that does not work.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: What did you do, what happened, and what did you expect? English or Spanish, both are fine.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      description: On Linux please also the desktop.
+      placeholder: Linux Mint 22 with Cinnamon, or Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: way
+    attributes:
+      label: Which way do you use?
+      options:
+        - A game that already runs
+        - A small screen of its own
+        - I am not sure
+  - type: textarea
+    id: options
+    attributes:
+      label: Options and what the engine says
+      description: The options that you start it with, and what it writes to its error output. Please look over it first, names of games and folders can stand in it.
+      render: text

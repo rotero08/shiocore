@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How do I use the engine in my app?
+    url: https://github.com/delfostdev/shiocore/blob/main/docs/INTERFACE.md
+    about: All options, orders and answers.
+  - name: It is about the app Shiomi
+    url: https://github.com/delfostdev/shiomi/issues
+    about: The app has a place of its own.
