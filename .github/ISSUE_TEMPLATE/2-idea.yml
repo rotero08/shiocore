@@ -1,0 +1,16 @@
+name: An idea
+description: Something that the engine could do, or could do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: English or Spanish, both are fine. / En inglés o en español, como prefieras.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What do you want to build with it?
+      description: If another program or library does it well, name it.
