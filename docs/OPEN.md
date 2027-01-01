@@ -54,6 +54,7 @@ To look at one again: `python3 busy.py read out/busy.txt FROM TO` says whether t
 **The desktop**
 
 - KDE's live corners: the blue glow is drawn above our picture, and 2×2 dots in such a corner belong to the desktop. An action on a whole edge can open.
+- A window that is pulled at its corner right after the mouse came from another program or from the empty desktop: KDE does not let us move the pointer then. So it goes wherever the hand goes, as it did before.
 - On Sway, Hyprland, labwc, Wayfire, niri, COSMIC, Cinnamon and with a Plasma older than 6.5 the picture goes away while another program is in front, also as a window. On desktops that put windows side by side (i3) too, if it would hide that program. On KDE, GNOME, Xfce, MATE and Openbox it stays.
 - As a window behind niri a part of the game can be seen beside our picture, because niri tells nobody where a window stands.
 - The Linux download needs a processor of Intel or AMD with 64 bit, and the usual C library (glibc 2.30 or newer, from 2019). So it does not start on Alpine or on ARM. NixOS needs its own helper (`nix-ld`) for such files, as for every downloaded program.

@@ -29,6 +29,7 @@ use smithay::{
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
 
 use crate::{
+    chatty,
     draw::draw_bar,
     focus::Ask,
     game::{self, Game},
@@ -36,6 +37,7 @@ use crate::{
     host::{Core, Host},
     keys::Keyboard,
     own::{self, Own},
+    pull::Pull,
     say, signals,
     size::{Finder, USUAL},
     windows::{PATIENCE, Windows, has_picture, rect},
@@ -47,6 +49,9 @@ const NOBODY: Duration = Duration::from_secs(600);
 const TOUCH: Duration = Duration::from_secs(2);
 /// So long our window only has one possible size after it left full screen, on desktops that choose the size themselves.
 const SETTLED: Duration = Duration::from_millis(500);
+/// The desktop takes the pointer away from us and begins to pull. If both comes so soon after each other, the pointer was
+/// still in our picture when the button was pressed.
+const JUST_NOW: Duration = Duration::from_millis(20);
 
 pub struct State {
     pub core: Core<State>,
@@ -176,6 +181,7 @@ impl Host for State {
             self.refit();
             self.point_again();
         }
+        self.keep_at_corner();
         self.end_pointer_frame();
         self.hold_pointer();
         if !self.sleep_comes
@@ -296,6 +302,9 @@ impl Host for State {
             self.own.ask_when_seen();
         }
         let Some(shown) = &mut self.own.shown else { return Ok(()) };
+        if let Some(pull) = &mut shown.pull {
+            pull.draws(shown.size);
+        }
         shown.canvas.hand_over()?;
         self.core.changed |= std::mem::take(&mut shown.landing);
         self.handed_over();
@@ -319,7 +328,7 @@ impl Host for State {
             "view": self.core.told, "area": self.layout.as_ref().map(|layout| layout.area),
             "windows": self.windows.all.iter().map(window).collect::<Vec<_>>(),
             "keyboard": self.game.keyboard.current_focus().map(|focus| focus.0.window_id()),
-            "filter": self.core.draw.used, "pointer": self.own.mouse.at,
+            "filter": self.core.draw.used, "pointer": self.own.mouse.at, "look": self.own.mouse.looks(),
             "room": self.own.room(), "desktop": self.own.screen(), "screens": self.screens(),
         })
     }
@@ -447,14 +456,15 @@ impl State {
                 shown.resize(&self.own.compositor, size);
             }
         } else if let (true, Some(own), Some(asked)) = (pulled, own, asked) {
-            let start = *shown.pull.get_or_insert(shown.size);
-            // Nobody says where they hold it. At a side the desktop never changes both.
-            shown.corner |= asked.0 != start.0 && asked.1 != start.1;
+            let mouse = &self.own.mouse;
+            let begins = || {
+                let seen = (mouse.at.0 / shown.scale, mouse.at.1 / shown.scale);
+                Pull::begin(shown.size, seen, mouse.left.elapsed() < JUST_NOW)
+            };
             // Only the shape of the picture counts here, so the dots of the game are as good as any other.
-            let size = if shown.corner { sizes::pulled_corner } else { sizes::pulled };
-            shown.resize(&self.own.compositor, size(own, start, asked));
+            let size = shown.pull.get_or_insert_with(begins).asked(own, asked);
+            shown.resize(&self.own.compositor, size);
         } else if !pulled && shown.pull.take().is_some() {
-            shown.corner = false;
             end = Some(shown.dots().0);
         } else if was_fixed && !first {
             let room = shown.logical(room);
@@ -472,6 +482,19 @@ impl State {
         if by_player {
             self.player_wishes(|wish| (wish.on, wish.full_screen) = (wish.on || full, full));
         }
+    }
+
+    /// While the player pulls at a corner, the pointer stays at it.
+    fn keep_at_corner(&mut self) {
+        if self.own.pull().is_some_and(|pull| pull.wants_reach()) {
+            self.own.reach_out();
+        }
+        let Some(pull) = self.own.pull() else { return };
+        let Some(to) = pull.pointer_goes() else { return };
+        if chatty() {
+            say!("the pointer goes to {to:?}: {}", pull.about());
+        }
+        self.own.move_pointer_beside(to);
     }
 
     pub fn scale_changed(&mut self, scale: f64) {

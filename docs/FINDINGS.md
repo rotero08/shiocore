@@ -1426,3 +1426,28 @@ Until 29 December our picture could only lie over a running game on KDE. What wa
 - A menu on the Super key makes them deaf. Cinnamon holds the whole keyboard while Super is down and hands the next key on, but only to the window in front. So Shiomi asks for its keys there too. Xfce with the menu
   on Super gives the next key to nobody at all. Only the raw keys (`XI_RawKeyPress`) still come, so with XInput 2.1 those count, and nothing but our own four is looked at.
 - Ctrl is no good for a key of ours: visual novels skip their text as long as it is held.
+
+## 26. The game moves the pointer, and the corner of the window
+
+**A game that moves the pointer while it can be seen** (Fate/stay night slides it onto the first button of a page). The X server
+of the desktop (Xwayland 26.1) says nothing about that to us. So the player's own pointer stayed where it was, and the first step
+of the hand pulled the game's pointer back.
+
+- `moved.rs` listens to the mice of the X server on a line of its own, and then the player's pointer goes to the same place.
+- **The message about such a jump holds the place from before it.** So the place is asked for (`query_pointer`).
+- KWin sends an empty step (0, 0) of the mouse with each jump. It is not the hand.
+- **A place that is rounded to the dot beside it looks like the hand to the game**, and then it ends its slide. Fate does that
+  from two dots on.
+- **Proton hides the pointer for 1 to 5 ms each time a game moves it.** With every picture of a slide it was gone for a moment, 21
+  times in a walk through the menus of 24 seconds. Now it only goes when it stays hidden for 30 ms (`BLINK` in `mouse.rs`).
+
+**Pulling the window at its corner.** The desktop pulls, and it does not know that the picture keeps its shape. The corner went
+along the diagonal and the pointer wherever the hand went, up to 92 dots beside.
+
+- `pull.rs` puts the pointer back onto the diagonal after each step of the hand. With WHITE ALBUM2 and a hand like a real one it
+  is 0.2 to 0.9 dots beside it, and 2 at most. The corner on the other side does not move.
+- Nobody says at which corner the hand is. Two questions at the start ("the pointer is here, how big would the window be?") tell
+  that in a few thousandths of a second.
+- At a side and not a corner everything is as before.
+- **Not possible** when the pointer comes straight from another program or the empty desktop to the frame. The desktop does not put
+  it anywhere for us then, and it is as before.

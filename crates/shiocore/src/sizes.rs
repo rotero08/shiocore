@@ -131,13 +131,12 @@ pub fn pulled(own: Size, now: Size, asked: Size) -> Size {
     ((own.0 * times).round() as i32, (own.1 * times).round() as i32)
 }
 
-/// The same for a corner. Only the part of the way counts that goes along the diagonal, so nothing jumps while the hand
-/// goes a bit more across or a bit more down.
-pub fn pulled_corner(own: Size, now: Size, asked: Size) -> Size {
-    let (w, h) = (f64::from(now.0.max(1)), f64::from(now.1.max(1)));
-    let more = f64::from(asked.0 - now.0) * w + f64::from(asked.1 - now.1) * h;
-    let times = 1.0 + more / (w * w + h * h);
-    pulled(own, now, ((w * times).round() as i32, (h * times).round() as i32))
+/// The same for a corner, with fractions of dots, because a slow hand goes less than a dot at a time. Only the part of the
+/// way counts that goes along the diagonal, so nothing jumps while the hand goes a bit more across or a bit more down.
+pub fn on_diagonal(own: Size, asked: (f64, f64)) -> (f64, f64) {
+    let (w, h) = (f64::from(own.0.max(1)), f64::from(own.1.max(1)));
+    let times = ((asked.0 * w + asked.1 * h) / (w * w + h * h)).max(160.0 / w);
+    (w * times, h * times)
 }
 
 /// From a point in our window to the same point in the game's picture of the size `own`. `place` is where the picture
@@ -235,12 +234,15 @@ mod tests {
 
     #[test]
     fn a_corner_does_not_jump_between_across_and_down() {
-        let size = |asked| pulled_corner((1280, 720), (1280, 720), asked);
-        assert_eq!(size((1600, 900)), (1600, 900));
-        assert_eq!(size((1280, 720)), (1280, 720));
-        let (one, other) = (size((1400, 790)), size((1402, 786)));
+        let size = |w: f64, h: f64| {
+            let size = on_diagonal((1280, 720), (w, h));
+            (size.0.round() as i32, size.1.round() as i32)
+        };
+        assert_eq!(size(1600.0, 900.0), (1600, 900));
+        assert_eq!(size(1280.0, 720.0), (1280, 720));
+        let (one, other) = (size(1400.0, 790.0), size(1402.0, 786.0));
         assert!((one.0 - other.0).abs() <= 2, "{one:?} {other:?}");
-        assert!(size((1600, 720)).0 > 1500 && size((-5000, -5000)).0 == 160);
+        assert!(size(1600.0, 720.0).0 > 1500 && size(-5000.0, -5000.0) == (160, 90));
     }
 
     #[test]

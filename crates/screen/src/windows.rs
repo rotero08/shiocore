@@ -18,6 +18,7 @@ use smithay::{
 use crate::{
     focus::{self, Answer, Ask, Line},
     host::Host,
+    moved::{self, Dot},
     say,
     state::State,
 };
@@ -133,6 +134,23 @@ impl Windows {
         })
     }
 
+    /// Where the X server has this dot of the picture. A menu that hangs out of it is drawn somewhere else.
+    pub fn on_screen(&self, (x, y): (f64, f64)) -> Option<Dot> {
+        let Under::Window(piece) = self.under((x, y))? else { return None };
+        let own = piece.window.geometry().loc;
+        Some((x as i32 - piece.place.x + own.x, y as i32 - piece.place.y + own.y))
+    }
+
+    /// And the way back.
+    pub fn in_picture(&self, (x, y): Dot) -> Dot {
+        let pieces = self.main().map(|main| self.pieces(main)).unwrap_or_default();
+        let on_it = |piece: &&Piece| rect(piece.window.geometry()).contains(f64::from(x), f64::from(y));
+        pieces.iter().find(on_it).map_or((x, y), |piece| {
+            let own = piece.window.geometry().loc;
+            (x - own.x + piece.place.x, y - own.y + piece.place.y)
+        })
+    }
+
     /// Brings a window to the front. Its boxes stay above it, and menus stay above everything.
     fn raise(&mut self, window: &X11Surface) {
         let Some(n) = self.all.iter().position(|other| other == window) else { return };
@@ -210,6 +228,9 @@ impl State {
                 state.answered(answer);
             }
         });
+        if let Err(e) = moved::listen(display.clone(), self.own.mouse.places.clone(), answers.clone()) {
+            say!("nobody listens to the game's pointer: {e:#}");
+        }
         match focus::ask_thread(display, answers) {
             Ok(ask) if listening.is_ok() => self.windows.ask = Some(ask),
             _ => self.finish(Some("The game's screen could not be started.".into())),
@@ -229,6 +250,7 @@ impl State {
                 }
             }
             Answer::Programs(all) => self.programs_counted(&all),
+            Answer::Moved(at) => self.game_moved_pointer(at),
         }
     }
 

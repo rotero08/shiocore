@@ -48,7 +48,7 @@ pub struct Sprite {
     shape: Option<WpCursorShapeDeviceV1>,
     picture: Option<Dots>,
     /// What the desktop shows for us now.
-    look: Look,
+    pub look: Look,
     surface: Option<WlSurface>,
     viewport: Option<WpViewport>,
     moved: Instant,

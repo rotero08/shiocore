@@ -16,7 +16,14 @@ use smithay_client_toolkit::{
         client::{
             Connection, Dispatch, Proxy, QueueHandle, WEnum,
             globals::{GlobalList, registry_queue_init},
-            protocol::{wl_output, wl_surface::WlSurface},
+            protocol::{
+                wl_callback::{self, WlCallback},
+                wl_output,
+                wl_shm::Format,
+                wl_subcompositor::WlSubcompositor,
+                wl_subsurface::WlSubsurface,
+                wl_surface::WlSurface,
+            },
         },
         csd_frame::WindowState,
         protocols::{
@@ -44,16 +51,21 @@ use smithay_client_toolkit::{
             window::{DecorationMode, Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
 };
 
 use shiocore::Monitor;
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 
 use crate::{
     clipboard::Clipboard,
     graphics::{Canvas, Surface},
     mouse::Mouse,
     pointer::Sprite,
+    pull::Pull,
     state::State,
 };
 
@@ -73,6 +85,8 @@ pub struct Own {
     fractions: Option<WpFractionalScaleManagerV1>,
     icons: Option<XdgToplevelIconManagerV1>,
     awake: Option<ZwpIdleInhibitManagerV1>,
+    warper: Option<WpPointerWarpV1>,
+    pieces: Option<WlSubcompositor>,
     pub mouse: Mouse,
     pub clipboard: Clipboard,
     /// Of the last key or button that was pressed. The desktop wants to know it when the game copies something.
@@ -107,10 +121,8 @@ pub struct Shown {
     pub began_free: bool,
     title: String,
     frame: bool,
-    /// The size when the player began to pull at the window.
-    pub pull: Option<Size>,
-    /// They hold it at a corner.
-    pub corner: bool,
+    /// The player pulls at the window.
+    pub pull: Option<Pull>,
     /// It just left full screen and has its old size for one picture. KDE keeps the corner of the window in place when
     /// it leaves full screen, but its middle when we change the size ourselves. Without this step the window would
     /// wander away.
@@ -156,6 +168,8 @@ impl Own {
             fractions: bind(&globals, &qh),
             icons: bind(&globals, &qh),
             awake: bind(&globals, &qh),
+            warper: bind(&globals, &qh),
+            pieces: bind(&globals, &qh),
             mouse: Mouse::new(&globals, &qh, sprite),
             clipboard: Clipboard::new(&globals, &qh),
             last_serial: 0,
@@ -199,7 +213,6 @@ impl Own {
             title: title.to_owned(),
             frame: true,
             pull: None,
-            corner: false,
             landing: false,
             made: (0, 0),
             answered: false,
@@ -222,6 +235,64 @@ impl Own {
             // The desktop does not say it. Leave room for a bar and for the window's title.
             None => (whole.0, whole.1 * 92 / 100),
         }
+    }
+
+    /// Puts the desktop's pointer somewhere in our window, in dots of the desktop. `false`: this desktop can't do that.
+    pub fn move_pointer(&self, to: (f64, f64)) -> bool {
+        self.shown.as_ref().is_some_and(|shown| self.put_pointer(shown.window.wl_surface(), to))
+    }
+
+    fn put_pointer(&self, on: &WlSurface, (x, y): (f64, f64)) -> bool {
+        let sprite = &self.mouse.sprite;
+        let (Some(warper), Some(pointer)) = (&self.warper, &sprite.pointer) else { return false };
+        // The desktop wants to know which coming of the pointer it was. That counts for all surfaces of ours.
+        warper.warp_pointer(on, pointer, x, y, sprite.serial);
+        true
+    }
+
+    /// The player pulls at our window right now.
+    pub fn pull(&mut self) -> Option<&mut Pull> {
+        self.shown.as_mut()?.pull.as_mut()
+    }
+
+    /// Gives the pull what it needs to put the pointer somewhere.
+    pub fn reach_out(&mut self) {
+        let reach = self.make_reach();
+        if let Some(pull) = self.pull() {
+            pull.takes(reach);
+        }
+    }
+
+    /// `None`: this desktop can't put the pointer anywhere for us.
+    fn make_reach(&mut self) -> Option<Reach> {
+        let (pieces, viewporter, shown) = (self.pieces.as_ref()?, self.viewporter.as_ref()?, self.shown.as_ref()?);
+        self.warper.as_ref()?;
+        let nothing = Region::new(&self.compositor).ok()?;
+        let (buffer, dot) = self.pool.create_buffer(1, 1, 4, Format::Argb8888).ok()?;
+        // Everything can be seen through it, and no click stops there.
+        dot.fill(0);
+        let main = shown.window.wl_surface();
+        let surface = self.compositor.wl_compositor().create_surface(&self.qh, Quiet);
+        let place = pieces.get_subsurface(&surface, main, &self.qh, Quiet);
+        let viewport = viewporter.get_viewport(&surface, &self.qh, Quiet);
+        surface.set_input_region(Some(nothing.wl_region()));
+        viewport.set_destination(4 * REACH, 4 * REACH);
+        place.set_position(-REACH, -REACH);
+        place.place_below(main);
+        let reach = Reach { place, viewport, surface, buffer };
+        reach.buffer.attach_to(&reach.surface).ok()?;
+        reach.surface.commit();
+        // It counts together with the next picture of the window.
+        main.frame(&self.qh, Reached);
+        Some(reach)
+    }
+
+    /// The same as `move_pointer`, but it can be a place beside our window, and the pull hears when it is done. The
+    /// place counts from the upper left corner that our window had when it got its reach.
+    pub fn move_pointer_beside(&self, (x, y): (f64, f64)) {
+        let Some(reach) = self.shown.as_ref().and_then(|shown| shown.pull.as_ref()?.reach()) else { return };
+        self.put_pointer(&reach.surface, (x + f64::from(REACH), y + f64::from(REACH)));
+        self.conn.display().sync(&self.qh, Put);
     }
 
     /// The screen where our window stands (or the first one): its size in dots and its pictures a second times 1000.
@@ -345,8 +416,7 @@ impl Own {
         let mut buffers = Vec::new();
         for (side, rgba) in pictures {
             let side = *side as i32;
-            let format = smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888;
-            let Ok((buffer, to)) = self.pool.create_buffer(side, side, side * 4, format) else { continue };
+            let Ok((buffer, to)) = self.pool.create_buffer(side, side, side * 4, Format::Argb8888) else { continue };
             for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
                 *to = to_shared(*from);
             }
@@ -417,6 +487,53 @@ impl Shown {
     /// A size in dots of the desktop.
     pub fn logical(&self, size: Size) -> Size {
         (logical(size.0, self.scale), logical(size.1, self.scale))
+    }
+}
+
+/// A piece of our window that nobody can see, much bigger than the window itself. The desktop only puts the pointer onto a
+/// place that belongs to us.
+pub struct Reach {
+    place: WlSubsurface,
+    viewport: WpViewport,
+    surface: WlSurface,
+    buffer: Buffer,
+}
+
+/// It goes so far beyond the window, in dots of the desktop.
+const REACH: i32 = 4096;
+
+impl Reach {
+    /// It goes there with the next picture of the window.
+    pub fn move_by(&self, (x, y): Size) {
+        self.place.set_position(x - REACH, y - REACH);
+    }
+}
+
+impl Drop for Reach {
+    fn drop(&mut self) {
+        self.viewport.destroy();
+        self.place.destroy();
+        self.surface.destroy();
+    }
+}
+
+/// The desktop shows the first picture that came together with a reach.
+struct Reached;
+impl Dispatch2<WlCallback, State> for Reached {
+    fn event(&self, state: &mut State, _: &WlCallback, _: wl_callback::Event, _: &Connection, _: &QueueHandle<State>) {
+        if let Some(pull) = state.own.pull() {
+            pull.reaches();
+        }
+    }
+}
+
+/// The desktop has put the pointer where the pull wanted it.
+struct Put;
+impl Dispatch2<WlCallback, State> for Put {
+    fn event(&self, state: &mut State, _: &WlCallback, _: wl_callback::Event, _: &Connection, _: &QueueHandle<State>) {
+        if let Some(pull) = state.own.pull() {
+            pull.done();
+        }
     }
 }
 

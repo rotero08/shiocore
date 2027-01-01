@@ -1,5 +1,8 @@
 //! The mouse: from our window into the game, and the game's own pointer picture back to the desktop.
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use shiocore::{Rect, sizes};
 use shiocore_engine::{bars::BAR, dots::Dots};
@@ -48,11 +51,18 @@ use smithay_client_toolkit::{
 
 use crate::{
     host::Host,
+    moved::{Dot, Places},
     pointer::{ARROW, Look, Sprite},
     say,
     state::State,
     windows::Under,
 };
+
+/// For so long after a step the hand may still be pushing.
+const PUSHES: Duration = Duration::from_millis(100);
+/// Proton hides the pointer for some milliseconds each time when a game moves it, because the X server passes that on
+/// only then. A pointer that slides to a button would flicker.
+const BLINK: Duration = Duration::from_millis(30);
 
 pub struct Mouse {
     pub sprite: Sprite,
@@ -64,12 +74,19 @@ pub struct Mouse {
     /// Of the last pressed button.
     pressed: u32,
     inside: bool,
+    /// When it was inside for the last time.
+    pub left: Instant,
     /// Inside our window, in dots of the screen.
     pub at: (f64, f64),
     /// The game got something new about the pointer, but not yet the sign that this was all.
     unframed: bool,
     /// The hand moved the mouse, but it did not go anywhere since: it is at the edge of the screen.
-    pushed: bool,
+    pushed: Option<Instant>,
+    /// Where the game's pointer is, and where it goes.
+    pub places: Places,
+    /// The game moved its pointer, so the player's one goes to these places of our window. The desktop still has to tell
+    /// us that it has done it.
+    put: VecDeque<(f64, f64)>,
     /// Buttons that the game believes to be pressed.
     buttons: Vec<u32>,
     /// A small box of the game that is moved by its title bar, and where the pointer holds it.
@@ -77,6 +94,8 @@ pub struct Mouse {
     /// The X of a small box was pressed. It counts when the button is let go on it too.
     closing: Option<X11Surface>,
     status: CursorImageStatus,
+    /// Since when.
+    changed: Instant,
     /// The game changed the picture, and it must be read again.
     redrawn: bool,
 }
@@ -100,13 +119,17 @@ impl Mouse {
             hold: None,
             pressed: 0,
             inside: false,
+            left: Instant::now(),
             at: (0.0, 0.0),
             unframed: false,
-            pushed: false,
+            pushed: None,
+            places: Places::default(),
+            put: VecDeque::new(),
             buttons: Vec::new(),
             dragged: None,
             closing: None,
             status: CursorImageStatus::default_named(),
+            changed: Instant::now(),
             redrawn: false,
         }
     }
@@ -121,8 +144,25 @@ impl Mouse {
             _ => None,
         }
     }
+    /// For the report.
+    pub fn looks(&self) -> String {
+        let hold = match &self.hold {
+            Some(Hold::Kept(_, place)) => format!("kept in {place:?}"),
+            Some(Hold::Locked(_)) => "locked".into(),
+            None => "free".into(),
+        };
+        format!("{:?}, {hold}, inside: {}", self.sprite.look, self.inside)
+    }
     pub fn holds_something(&self) -> bool {
         !self.buttons.is_empty() || self.dragged.is_some()
+    }
+    /// The player's pointer goes to this place of our window, because the game wants that.
+    fn is_put(&mut self, to: (f64, f64)) {
+        self.at = to;
+        if self.put.len() == 64 {
+            self.put.pop_front();
+        }
+        self.put.push_back(to);
     }
     fn let_go(&mut self) {
         match self.hold.take() {
@@ -191,22 +231,25 @@ impl State {
             return;
         }
         let under = self.window_under(at);
+        if let Some(to) = self.windows.on_screen(at) {
+            self.own.mouse.places.send(to);
+        }
         let event = MotionEvent { location: at.into(), serial: SERIAL_COUNTER.next_serial(), time };
         let pointer = self.game.pointer.clone();
         let before = pointer.current_focus();
         pointer.motion(self, under.clone(), &event);
         // A window that the pointer comes to only hears that it is there now. The X server adds the last step of the mouse
         // to that place, as in `stay`, unless it hears the place itself too.
-        if self.own.mouse.pushed && pointer.current_focus() != before {
+        if self.own.mouse.pushed.is_some() && pointer.current_focus() != before {
             pointer.motion(self, under, &event);
         }
-        (self.own.mouse.unframed, self.own.mouse.pushed) = (true, false);
+        (self.own.mouse.unframed, self.own.mouse.pushed) = (true, None);
     }
 
     /// While the hand pushes the mouse against the edge of the screen, the game's X server goes on adding its steps to
     /// the place of the pointer. The next click would go there, and that can be beside the game.
     fn stay(&mut self, time: u32) {
-        if self.own.mouse.pushed && self.own.mouse.hold.is_none() {
+        if self.own.mouse.pushed.is_some() && self.own.mouse.hold.is_none() {
             self.point(time);
             self.end_pointer_frame();
         }
@@ -365,7 +408,11 @@ impl State {
     /// The game chose another picture for its pointer.
     pub fn pointer_picture(&mut self, status: CursorImageStatus) {
         if self.own.mouse.status != status {
-            self.own.mouse.status = status;
+            if status == CursorImageStatus::Hidden {
+                // Then it is time to look once more, see `dress_pointer`.
+                self.wake_in(BLINK + Duration::from_millis(5));
+            }
+            (self.own.mouse.status, self.own.mouse.changed) = (status, Instant::now());
             self.pointer_picture_changed();
         }
     }
@@ -400,6 +447,7 @@ impl State {
         let held = matches!(mouse.hold, Some(Hold::Locked(_))) || !mouse.buttons.is_empty();
         let look = match &mouse.status {
             _ if !held && !(on_picture && on_game) => ARROW,
+            CursorImageStatus::Hidden if mouse.changed.elapsed() < BLINK => return,
             CursorImageStatus::Hidden => Look::Nothing,
             CursorImageStatus::Named(_) => ARROW,
             CursorImageStatus::Surface(_) if mouse.sprite.has_picture() => Look::Picture,
@@ -467,28 +515,76 @@ impl State {
         Some(Rect::new(x, y, (right.floor() as i32 - x).max(1), (bottom.floor() as i32 - y).max(1)))
     }
 
-    /// The game wants the pointer at this place when it lets go of it.
+    /// Where our window shows this dot of the picture, in dots of the screen. A little inside of the dot, because the
+    /// desktop counts in small parts of one: at its very edge the way back could end at the neighbour.
+    fn over(&self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
+        let layout = self.layout.as_ref()?;
+        let middle = (x + 0.5 - f64::from(layout.area.x), y + 0.5 - f64::from(layout.area.y));
+        let at = sizes::out_of_game(&layout.place, (layout.area.w, layout.area.h), middle);
+        let inside = |at: f64| (at - 0.5).round() + 0.25;
+        Some((inside(at.0), inside(at.1)))
+    }
+
+    /// The game moved its hidden pointer to this place of a window.
     pub fn pointer_wanted_at(&mut self, surface: &InnerSurface, at: Point<f64, Logical>) {
-        let (Some(layout), Some(main)) = (&self.layout, self.windows.main()) else { return };
+        let Some(main) = self.windows.main() else { return };
         let Some(piece) = self.windows.pieces(main).into_iter().find(|piece| piece.surface == *surface) else { return };
-        // From the middle of the game's dot to the dot of the screen whose middle is there.
-        let middle = |start: i32, at: f64| f64::from(start) + at + 0.5;
-        let at = (middle(piece.place.x - layout.area.x, at.x), middle(piece.place.y - layout.area.y, at.y));
-        let at = sizes::out_of_game(&layout.place, (layout.area.w, layout.area.h), at);
-        let at = (at.0 - 0.5, at.1 - 0.5);
-        let scale = self.scale();
-        if let (Some(Hold::Locked(by)), Some(shown)) = (&self.own.mouse.hold, &self.own.shown) {
-            by.set_cursor_position_hint(at.0 / scale, at.1 / scale);
-            // The desktop takes it over with the next commit, and that must come before it is let go.
-            shown.window.wl_surface().commit();
-            self.own.mouse.at = at;
+        self.put_players_pointer((piece.place.x + at.x.floor() as i32, piece.place.y + at.y.floor() as i32));
+    }
+
+    /// The game moved its pointer to this dot of its screen while everybody can see it.
+    pub fn game_moved_pointer(&mut self, real: Dot) {
+        // A pointer that is held, or pushed against the edge of the screen, is moved by the steps of the hand.
+        let held = matches!(self.own.mouse.hold, Some(Hold::Locked(_)));
+        if !held && self.own.mouse.pushed.is_none_or(|at| at.elapsed() > PUSHES) {
+            self.put_players_pointer(self.windows.in_picture(real));
         }
+    }
+
+    /// The game's pointer is over this dot of the picture now, and it was the game that moved it. So the player's own one
+    /// goes there too.
+    fn put_players_pointer(&mut self, to: Dot) {
+        let at = (f64::from(to.0), f64::from(to.1));
+        let scale = self.scale();
+        let Some(place) = self.over(at).filter(|_| self.active && self.own.mouse.inside) else { return };
+        let on_desktop = (place.0 / scale, place.1 / scale);
+        if let (Some(Hold::Locked(by)), Some(shown)) = (&self.own.mouse.hold, &self.own.shown) {
+            // It goes there when it is let go of. The desktop takes that over with the next commit.
+            by.set_cursor_position_hint(on_desktop.0, on_desktop.1);
+            shown.window.wl_surface().commit();
+        } else if !self.own.move_pointer(on_desktop) {
+            return;
+        }
+        if crate::chatty() {
+            say!("the game moved its pointer to {to:?}, the player's one goes to {place:?}");
+        }
+        self.own.mouse.is_put(place);
+        let pointer = self.game.pointer.clone();
+        if pointer.current_focus() == self.window_under(at).map(|(surface, _)| surface) {
+            // The X server has it there already. Nobody may send it there again, the game can be further by then.
+            pointer.set_location(at.into());
+        } else {
+            // It is over another window now. The X server hears that with the next message.
+            self.core.changed = true;
+        }
+    }
+
+    /// The desktop tells us that it has put the pointer where we wanted it. The game's one is there already, and a game
+    /// that lets it slide would believe that the hand moves it.
+    fn is_told_back(&mut self, at: (f64, f64)) -> bool {
+        let same = |to: &(f64, f64)| (to.0 - at.0).abs() < 0.1 && (to.1 - at.1).abs() < 0.1;
+        let mouse = &mut self.own.mouse;
+        let Some(n) = mouse.put.iter().position(same) else { return false };
+        mouse.put.drain(..=n);
+        // A step of the hand can have reached the game after that. Then its pointer has to go there once more.
+        !mouse.put.is_empty() || mouse.places.are_the_games()
     }
 
     fn outer_pointer_gone(&mut self) {
         self.release_buttons();
         self.own.mouse.let_go();
-        self.own.mouse.inside = false;
+        (self.own.mouse.inside, self.own.mouse.left) = (false, Instant::now());
+        self.own.mouse.put.clear();
         let time = self.time();
         let location = self.game.pointer.current_location();
         let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time };
@@ -519,6 +615,7 @@ impl PointerHandler for State {
                     self.point(time);
                 }
                 PointerEventKind::Leave { .. } => self.outer_pointer_gone(),
+                PointerEventKind::Motion { .. } if self.is_told_back(at) => {}
                 PointerEventKind::Motion { time } => {
                     self.own.mouse.at = at;
                     self.own.mouse.sprite.moved();
@@ -555,13 +652,17 @@ impl RelativePointerHandler for State {
         _: &WlPointer,
         event: RelativeMotionEvent,
     ) {
+        // KDE sends an empty step along when somebody moves its pointer.
+        if (event.delta, event.delta_unaccel) == ((0.0, 0.0), (0.0, 0.0)) {
+            return;
+        }
         // Programs that count the steps of the mouse get exactly what they would get without us.
         let pointer = self.game.pointer.clone();
         let Some(surface) = pointer.current_focus() else { return };
         let steps =
             InnerMotion { delta: event.delta.into(), delta_unaccel: event.delta_unaccel.into(), utime: event.utime };
         pointer.relative_motion(self, Some((surface, Point::default())), &steps);
-        (self.own.mouse.unframed, self.own.mouse.pushed) = (true, true);
+        (self.own.mouse.unframed, self.own.mouse.pushed) = (true, Some(Instant::now()));
         // A pointer that is held has no other messages, and the X server only keeps the last step.
         if matches!(self.own.mouse.hold, Some(Hold::Locked(_))) {
             self.end_pointer_frame();

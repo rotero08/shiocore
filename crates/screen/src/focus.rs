@@ -26,7 +26,7 @@ use smithay::{
     xwayland::{X11Surface, xwm::WmInputModel},
 };
 
-use crate::state::State;
+use crate::{moved::Dot, state::State};
 
 /// Our own line to the X server of the game, beside the one of the window manager. Only for requests without an answer.
 pub struct Line {
@@ -72,6 +72,8 @@ pub enum Answer {
     /// Square pictures as RGBA with their size.
     Icon(u32, Vec<(u32, Vec<u8>)>),
     Programs(Vec<u32>),
+    /// The game itself moved its pointer to this dot of its screen, see `moved.rs`.
+    Moved(Dot),
 }
 
 pub fn ask_thread(display: String, answers: Sender<Answer>) -> Result<mpsc::Sender<Ask>> {
