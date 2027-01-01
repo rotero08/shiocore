@@ -36,9 +36,9 @@ const CHECKED: Duration = Duration::from_millis(60);
 const LATE: Duration = Duration::from_millis(100);
 
 /// If the player wants fewer pictures than the screen can show: the time between two of them. `turn`: the one of the
-/// screen.
+/// screen. It counts for a picture in its own size too.
 pub fn slowest(wish: &Wish, turn: Duration) -> Option<Duration> {
-    let most = wish.most.filter(|_| wish.on)?;
+    let most = wish.most.filter(|most| *most > 0)?;
     Some(Duration::from_secs_f64(1.0 / f64::from(most.clamp(1, 1000)))).filter(|slowest| *slowest > turn)
 }
 
@@ -680,13 +680,12 @@ mod tests {
     #[test]
     fn a_limit_only_counts_below_the_speed_of_the_screen() {
         let turn = Duration::from_micros(16_667);
-        let with = |on, most| slowest(&Wish { on, most, ..Wish::default() }, turn);
-        assert_eq!(with(true, Some(30)), Some(Duration::from_secs_f64(1.0 / 30.0)));
-        assert_eq!(
-            (with(true, Some(60)), with(true, Some(144)), with(false, Some(30)), with(true, None)),
-            (None, None, None, None)
-        );
-        assert_eq!(with(true, Some(0)), Some(Duration::from_secs(1)), "nobody divides by nothing");
+        for on in [true, false] {
+            let with = |most| slowest(&Wish { on, most, ..Wish::default() }, turn);
+            assert_eq!(with(Some(30)), Some(Duration::from_secs_f64(1.0 / 30.0)));
+            assert_eq!((with(Some(60)), with(Some(144)), with(None)), (None, None, None));
+            assert_eq!(with(Some(0)), None, "as many as the game can");
+        }
     }
 
     #[test]

@@ -38,6 +38,8 @@ pub struct Finder {
     /// A thread is still busy with one.
     busy: bool,
     count: u32,
+    /// The player changes between a window and the game's own full screen. Only the usual screen has room for both.
+    pub both: bool,
     told: Option<Option<(u32, u32)>>,
 }
 
@@ -52,7 +54,7 @@ impl Finder {
             })
             .map_err(|e| anyhow!("{}", e.error))?;
         let (search, since) = (Search::default(), Instant::now());
-        Ok(Self { looks, search, full: None, since, scene: u32::MAX, busy: false, count: 0, told: None })
+        Ok(Self { looks, search, full: None, since, scene: u32::MAX, busy: false, count: 0, both: false, told: None })
     }
 }
 
@@ -84,6 +86,13 @@ impl State {
         if finder.since.elapsed() < TURN {
             return Ok(());
         }
+        // A small one was made for the full screen of this game. Its window does not fit into it.
+        let small = |size: (u32, u32)| size.0 < USUAL.0 || size.1 < USUAL.1;
+        let known = [self.core.options.screen, finder.told.flatten()];
+        if (!full || finder.both) && known.into_iter().flatten().any(small) {
+            self.tell_size(USUAL);
+            return Ok(());
+        }
         if !full {
             let area = whole((layout.area.w, layout.area.h));
             if let Some(size) = find::better_for_window(screen, USUAL, area) {
@@ -94,7 +103,7 @@ impl State {
         // The player cut something off, so we do not see the whole picture.
         let cut = self.core.wish.on && self.core.wish.cut != Default::default();
         let (scene, still) = self.core.draw.scene();
-        if finder.busy || cut || finder.count >= ENOUGH || scene == finder.scene || still < STILL {
+        if finder.both || finder.busy || cut || finder.count >= ENOUGH || scene == finder.scene || still < STILL {
             return Ok(());
         }
         (finder.scene, finder.busy, finder.count) = (scene, true, finder.count + 1);

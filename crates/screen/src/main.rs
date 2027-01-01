@@ -2,6 +2,7 @@
 //! shows that screen big in one ordinary window. Or it lies over a game that already runs on the desktop.
 mod above;
 mod beat;
+mod brake;
 mod cards;
 mod clipboard;
 mod draw;

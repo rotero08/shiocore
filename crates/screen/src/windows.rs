@@ -16,10 +16,12 @@ use smithay::{
 };
 
 use crate::{
+    chatty,
     focus::{self, Answer, Ask, Line},
     host::Host,
     moved::{self, Dot},
     say,
+    size::USUAL,
     state::State,
 };
 
@@ -312,11 +314,14 @@ impl State {
         }
     }
 
-    /// The game's screen must have room for its window, otherwise Wine makes the window smaller.
+    /// The game's screen must have room for its window, otherwise Wine makes the window smaller. A small screen that was
+    /// made for the full screen of this game becomes the usual one at once: with its menu and its frame the window would
+    /// need a few more dots each time, and many games leave full screen when their screen changes.
     fn make_room(&mut self, w: i32, h: i32) {
         let (old_w, old_h) = self.game.screen();
         if (w > old_w || h > old_h) && w <= BIGGEST && h <= BIGGEST {
-            self.game.set_screen((w.max(old_w), h.max(old_h)), self.game.rate());
+            let (usual_w, usual_h) = (USUAL.0 as i32, USUAL.1 as i32);
+            self.game.set_screen((w.max(old_w).max(usual_w), h.max(old_h).max(usual_h)), self.game.rate());
         }
     }
 
@@ -407,6 +412,18 @@ impl XwmHandler for State {
         let mut own = rect(window.geometry());
         let size = |new: Option<u32>, old: i32| new.map_or(old, |new| new.clamp(1, BIGGEST as u32) as i32);
         (own.w, own.h) = (size(w, own.w), size(h, own.h));
+        if chatty() {
+            say!(
+                "a window asks for {x:?} {y:?} {w:?} {h:?}, main: {}, full: {}",
+                self.is_main(&window),
+                window.is_fullscreen()
+            );
+        }
+        if window.is_fullscreen() {
+            // It covers its screen, whatever it asks for. Games ask for more as soon as their menu slides in.
+            let _ = window.configure(None);
+            return;
+        }
         if self.is_main(&window) {
             (own.x, own.y) = (0, 0);
             self.make_room(own.w, own.h);

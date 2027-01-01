@@ -230,6 +230,7 @@ impl CompositorHandler for State {
         add_pre_commit_hook::<Self, _>(surface, |state, _, surface| wait_for_card(state, surface));
     }
     fn commit(&mut self, surface: &WlSurface) {
+        self.take_back(surface);
         on_commit_buffer_handler::<Self>(surface);
         if self.own.mouse.is_picture(surface) {
             self.pointer_picture_changed();

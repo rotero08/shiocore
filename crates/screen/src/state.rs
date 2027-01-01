@@ -29,6 +29,8 @@ use smithay::{
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
 
 use crate::{
+    beat::Bell,
+    brake::Brake,
     chatty,
     draw::draw_bar,
     focus::Ask,
@@ -66,7 +68,8 @@ pub struct State {
     /// The game waits for the sign to draw its next picture.
     pub game_waits: bool,
     pub last_beat: Instant,
-    pub beat_comes: bool,
+    pub bell: Bell,
+    pub brake: Brake,
     pub rhythm: Rhythm,
     pub finder: Finder,
     /// The last key or click.
@@ -131,7 +134,8 @@ pub fn run(options: Options) -> Result<()> {
         screen_changed: false,
         game_waits: false,
         last_beat: Instant::now(),
-        beat_comes: false,
+        bell: Bell::default(),
+        brake: Brake::default(),
         rhythm: Rhythm::default(),
         finder,
         touched: None,
@@ -354,8 +358,11 @@ impl State {
         self.core.changed = true;
         self.core.draw.fresh = true;
         let by_player = self.touched.is_some_and(|time| time.elapsed() < TOUCH);
-        if by_player && self.core.wish.on && self.windows.main() == Some(window) {
-            self.player_wishes(|wish| wish.full_screen = full);
+        if by_player && self.windows.main() == Some(window) {
+            self.finder.both = true;
+            if self.core.wish.on {
+                self.player_wishes(|wish| wish.full_screen = full);
+            }
         }
     }
 
@@ -562,7 +569,7 @@ impl State {
 }
 
 /// All buffers of a window, to keep them.
-fn buffers_of(surface: &WlSurface) -> Vec<Buffer> {
+pub fn buffers_of(surface: &WlSurface) -> Vec<Buffer> {
     let mut surfaces = Vec::new();
     with_surface_tree_downward(
         surface,
