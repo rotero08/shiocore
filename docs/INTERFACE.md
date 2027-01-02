@@ -71,6 +71,8 @@ Three things only the app can know, so it has to do them:
   in the graphics driver (seen with `glxgears`). End the game as you do it when it hangs.
 - **The app was closed or crashed:** engine and game go on. After its restart the app calls `Engine::join(folder)` and gets
   `Ready`, `Wished`, `Screens` and `View` again. Several programs may be connected at the same time.
+- **Another program enlarges the same game:** `Engine::visit(folder)` only listens to that engine, so an app can find out where
+  the picture is. It never starts a new one, and the app must not send orders to it.
 
 ## Options
 

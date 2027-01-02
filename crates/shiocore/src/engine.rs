@@ -98,16 +98,22 @@ impl Engine {
     /// window of `Options::window` already. An error is a plain reason why it cannot work here. Then the game runs
     /// without the engine.
     pub fn start(options: &Options) -> Result<(Engine, Receiver<Event>)> {
-        Self::new(&options.folder, launch(options)?)
+        Self::new(&options.folder, launch(options)?, options.window.is_some())
     }
 
     /// Finds an engine that already runs, for example after a restart of the app.
     pub fn join(folder: &Path) -> Result<(Engine, Receiver<Event>)> {
-        Self::new(folder, open(folder)?)
+        let goes_on = read_start(folder).is_ok_and(|options| options.window.is_some());
+        Self::new(folder, open(folder)?, goes_on)
     }
 
-    fn new(folder: &Path, open: Open) -> Result<(Engine, Receiver<Event>)> {
-        let goes_on = read_start(folder).is_ok_and(|options| options.window.is_some());
+    /// Listens to the engine of another program, for example to know where the picture of a game is. When that engine
+    /// breaks, it is the other program that starts a new one. So never send orders here.
+    pub fn visit(folder: &Path) -> Result<(Engine, Receiver<Event>)> {
+        Self::new(folder, open(folder)?, false)
+    }
+
+    fn new(folder: &Path, open: Open, goes_on: bool) -> Result<(Engine, Receiver<Event>)> {
         let line = Line { socket: Mutex::new(open.socket), told: Mutex::new(Told { goes_on, ..Told::default() }) };
         let line = Arc::new(line);
         let (events, all) = mpsc::channel();
@@ -485,6 +491,24 @@ mod tests {
         engine.stop().unwrap();
         assert_eq!(next(&events), Event::Ended(None));
         assert_eq!(starts(&options), 1);
+    }
+
+    #[test]
+    fn a_visitor_never_starts_a_new_engine() {
+        let options = options("is never played");
+        fs::write(options.folder.join(talk::START), serde_json::to_vec(&options).unwrap()).unwrap();
+        let door = system::Listener::bind(options.folder.join(talk::SOCKET)).unwrap();
+        let engine = thread::spawn(move || {
+            let (mut way, _) = door.accept().unwrap();
+            for event in [Event::Ready { environment: BTreeMap::new() }, Event::Wished(Wish::default())] {
+                way.write_all((serde_json::to_string(&event).unwrap() + "\n").as_bytes()).unwrap();
+            }
+        });
+        let (_engine, events) = Engine::visit(&options.folder).unwrap();
+        assert_eq!(next(&events), Event::Wished(Wish::default()));
+        engine.join().unwrap();
+        assert!(matches!(next(&events), Event::Ended(Some(_))), "it broke, and that is all");
+        assert!(!options.folder.join("starts").exists());
     }
 
     #[test]
