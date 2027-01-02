@@ -9,7 +9,7 @@ use shiocore::{OpenWindow, programs::file_name};
 
 use super::{
     above::count_real_dots,
-    family::{belongs, stands_alone},
+    family::{belongs, is_only_letters, stands_alone},
     screens,
     seen::{self, Id, Seen},
     watch::{Front, Watch},
@@ -38,7 +38,8 @@ fn list(front: Id) -> Vec<OpenWindow> {
             front: in_front.is_some_and(|front| belongs(&all, front, window)),
         }
     };
-    let mut open: Vec<_> = all.iter().filter(|window| stands_alone(window)).map(open).collect();
+    let mut open: Vec<_> =
+        all.iter().filter(|window| stands_alone(window) && !is_only_letters(&all, window)).map(open).collect();
     // A program with two windows has only one in front: the top one.
     let first = open.iter().position(|window| window.front);
     open.iter_mut().enumerate().for_each(|(n, window)| window.front = Some(n) == first);

@@ -97,7 +97,7 @@ impl Family {
 pub fn main(all: &[Seen], game: Id, process: u32) -> Option<&Seen> {
     let another = || {
         let ordinary = all.iter().filter(|window| window.process == process && stands_alone(window) && !window.small);
-        ordinary.max_by_key(|window| window.inside.dots())
+        ordinary.max_by_key(|window| (!is_console(window), window.inside.dots()))
     };
     all.iter().find(|window| window.id == game).or_else(another)
 }
@@ -136,6 +136,17 @@ fn is_piece(all: &[Seen], window: &Seen, main: &Seen) -> bool {
 pub fn stands_alone(window: &Seen) -> bool {
     let big = window.small || (window.inside.w >= SMALLEST && window.inside.h >= SMALLEST);
     big && !window.tool && !window.glass && window.owner == 0 && !SHELL.contains(&window.class.as_str())
+}
+
+/// The black window for letters that some programs have beside their own.
+fn is_console(window: &Seen) -> bool {
+    window.class == "ConsoleWindowClass"
+}
+
+/// The program has a window of its own beside this one, and only that shows its picture.
+pub fn is_only_letters(all: &[Seen], window: &Seen) -> bool {
+    let is_other = |other: &Seen| other.process == window.process && !is_console(other) && stands_alone(other);
+    is_console(window) && all.iter().any(is_other)
 }
 
 #[cfg(test)]
@@ -212,6 +223,11 @@ mod tests {
             [window(2, 7, 0, new), window(3, 9, 0, new), window(4, 7, 0, old), window(5, 7, 0, Rect::new(0, 0, 9, 9))];
         assert_eq!(main(&all, 1, 7).map(|window| window.id), Some(2));
         assert_eq!(main(&all, 4, 7).map(|window| window.id), Some(4), "as long as it is there");
+        let letters = Seen { class: "ConsoleWindowClass".into(), ..window(8, 7, 0, Rect::new(0, 0, 1900, 900)) };
+        assert!(!is_only_letters(std::slice::from_ref(&letters), &letters), "then it is the picture itself");
+        let all = [&[letters], &all[..]].concat();
+        assert!(is_only_letters(&all, &all[0]) && !is_only_letters(&all, &all[1]));
+        assert_eq!(main(&all, 1, 7).map(|window| window.id), Some(2));
         assert_eq!(main(&all, 1, 5), None);
     }
 
