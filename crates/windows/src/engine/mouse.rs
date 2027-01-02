@@ -310,6 +310,8 @@ impl Drop for Hooks {
         }
         if let Some(mut hand) = HAND.take() {
             hand.let_go();
+            // Without this the program could end before the pointer can be seen again.
+            _ = hand.redraws.take().map(std::thread::JoinHandle::join);
         }
     }
 }
@@ -397,6 +399,8 @@ struct Hand {
     steps: Steps,
     /// The pointer of Windows is hidden by us.
     hides: bool,
+    /// It is being drawn again.
+    redraws: Option<std::thread::JoinHandle<()>>,
     answers: Answers,
     turning: Turning,
     /// The game turns its view with the mouse, so it gets every movement as it is.
@@ -551,6 +555,7 @@ impl Hand {
             pressed: 0,
             steps: Steps::new(),
             hides: false,
+            redraws: None,
             answers: Answers::default(),
             turning: Turning::default(),
             through: false,
@@ -825,6 +830,15 @@ impl Hand {
     fn show_real_one(&mut self) {
         if std::mem::take(&mut self.hides) {
             _ = unsafe { MagShowSystemCursor(true) };
+            // Windows draws it again only when it gets another look, and most windows show the same arrow as the game. Loading
+            // the looks anew is enough: they are those that the player has chosen. It takes some milliseconds, and here
+            // the mouse would stand still for so long.
+            self.redraws = std::thread::Builder::new()
+                .spawn(|| {
+                    let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+                    _ = unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, none) };
+                })
+                .ok();
         }
     }
 
